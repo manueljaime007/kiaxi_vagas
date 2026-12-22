@@ -4,6 +4,8 @@ import {
   FastifyAdapter,
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
+import { ValidationPipe } from '@nestjs/common';
+import fastifyCookie from '@fastify/cookie';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -14,8 +16,15 @@ async function bootstrap() {
     },
   );
 
-  app.enableShutdownHooks();
+  app.enableCors({
+    origin: [],
+  });
 
-  await app.listen(process.env.PORT!);  
+  app.enableShutdownHooks();
+  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+
+  app.register(fastifyCookie);
+
+  await app.listen(process.env.PORT!);
 }
 await bootstrap();
