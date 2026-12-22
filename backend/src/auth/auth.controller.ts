@@ -6,6 +6,7 @@ import {
   Post,
   Req,
   Res,
+  UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
@@ -14,6 +15,8 @@ import { LoginDto } from './dto/login.dto.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { UserResource } from './resources/user.resource.js';
 import { Throttle } from '@nestjs/throttler';
+import { randomBytes } from 'node:crypto';
+import { CsrfGuard } from './guards/csrf.guard.js';
 
 @Controller('auth')
 export class AuthController {
@@ -45,9 +48,31 @@ export class AuthController {
   private clearAuthCookies(reply: FastifyReply) {
     reply.clearCookie('access_token', this.cookieOptions);
     reply.clearCookie('refresh_token', this.cookieOptions);
+
+    reply.clearCookie('csrf_token', {
+      httpOnly: false,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+    });
+  }
+
+  @Get('csrf')
+  csrf(@Res({ passthrough: true }) reply: FastifyReply) {
+    const csrfToken = randomBytes(32).toString('hex');
+
+    reply.setCookie('csrf_token', csrfToken, {
+      httpOnly: false,
+      secure: process.env.NODE_ENV === 'production',
+      sameSite: 'lax',
+      path: '/',
+    });
+
+    return { csrfToken };
   }
 
   @Post('login')
+  @UseGuards(CsrfGuard)
   @HttpCode(200)
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   async login(
@@ -68,8 +93,9 @@ export class AuthController {
   }
 
   @Post('refresh')
+  @UseGuards(CsrfGuard)
   @HttpCode(200)
-  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   async refresh(
     @Req() request: FastifyRequest,
     @Res({ passthrough: true }) reply: FastifyReply,
@@ -78,17 +104,23 @@ export class AuthController {
 
     if (!token) {
       this.clearAuthCookies(reply);
-      return { message: 'Refresh token não encontrado' };
+      throw new UnauthorizedException('Refresh token não encontrado');
     }
 
-    const result = await this.auth.refresh(token);
+    try {
+      const result = await this.auth.refresh(token);
 
-    this.setAuthCookies(reply, result.accessToken, result.refreshToken);
+      this.setAuthCookies(reply, result.accessToken, result.refreshToken);
 
-    return { message: 'Sessão renovada' };
+      return { message: 'Sessão renovada' };
+    } catch (error) {
+      this.clearAuthCookies(reply);
+      throw error;
+    }
   }
 
   @Post('logout')
+  @UseGuards(CsrfGuard)
   @HttpCode(200)
   async logout(
     @Req() request: FastifyRequest,
