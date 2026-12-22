@@ -61,6 +61,14 @@ enum CompanyMemberStatus {
   REVOKED // Associação revogada ou removida
 }
 
+enum CompanyInvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+  REVOKED
+}
+
 // Modalidade de contratação da vaga
 enum EmploymentType {
   INTERNSHIP // Estágio profissional ou curricular
@@ -131,26 +139,30 @@ model User {
   status            UserStatus
   avatar_file_id    String?    @db.Uuid
   last_login_at     DateTime?  @db.Timestamptz(6)
+  remember_token    String?    @db.VarChar(255)
   created_at        DateTime   @default(now()) @db.Timestamptz(6)
   updated_at        DateTime   @updatedAt @db.Timestamptz(6)
   deleted_at        DateTime?  @db.Timestamptz(6)
 
   avatarFile File? @relation("UserAvatar", fields: [avatar_file_id], references: [id], onDelete: SetNull)
 
-  userIdentity             User_Identity?
-  student                  Student?
-  companyMemberships       Company_Member[]
-  roles                    User_Role[]                @relation("UserRoles")
-  roleAssignmentsMade      User_Role[]                @relation("RoleAssignedBy")
-  uploadedFiles            File[]                     @relation("FileUploader")
-  companiesApproved        Company[]                  @relation("CompanyApprover")
-  vacanciesCreated         Vacancy[]                  @relation("VacancyCreator")
-  applicationStatusChanges ApplicationStatusHistory[] @relation("ApplicationStatusChangedBy")
-  notificationRecipients   NotificationRecipient[]
-  activityLogs             ActivityLog[]
-  reportsFiled             Report[]                   @relation("ReportReporter")
-  reportsAboutUser         Report[]                   @relation("ReportReportedUser")
-  reportsReviewed          Report[]                   @relation("ReportReviewer")
+  userIdentity               User_Identity?
+  student                    Student?
+  companyMemberships         Company_Member[]
+  roles                      User_Role[]                @relation("UserRoles")
+  roleAssignmentsMade        User_Role[]                @relation("RoleAssignedBy")
+  uploadedFiles              File[]                     @relation("FileUploader")
+  companiesApproved          Company[]                  @relation("CompanyApprover")
+  vacanciesCreated           Vacancy[]                  @relation("VacancyCreator")
+  applicationStatusChanges   ApplicationStatusHistory[] @relation("ApplicationStatusChangedBy")
+  notificationRecipients     NotificationRecipient[]
+  activityLogs               ActivityLog[]
+  reportsFiled               Report[]                   @relation("ReportReporter")
+  reportsAboutUser           Report[]                   @relation("ReportReportedUser")
+  reportsReviewed            Report[]                   @relation("ReportReviewer")
+  sessions                   Session[]
+  sentCompanyInvitations     Company_Invitation[]       @relation("CompanyInvitationSender")
+  acceptedCompanyInvitations Company_Invitation[]       @relation("CompanyInvitationAccepter")
 
   @@map("users")
 }
@@ -218,6 +230,46 @@ model User_Identity {
 
   @@unique([provider, provider_user_id])
   @@map("user_identities")
+}
+
+model Session {
+  id           String    @id @default(uuid()) @db.Uuid
+  user_id      String    @db.Uuid
+  user_agent   String?   @db.VarChar(512)
+  ip_address   String?   @db.VarChar(45)
+  expires_at   DateTime  @db.Timestamptz(6)
+  last_used_at DateTime? @db.Timestamptz(6)
+  revoked_at   DateTime? @db.Timestamptz(6)
+  created_at   DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at   DateTime  @updatedAt @db.Timestamptz(6)
+
+  user          User           @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([user_id])
+  @@index([expires_at])
+  @@index([revoked_at])
+  @@map("sessions")
+}
+
+model RefreshToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  session_id     String    @db.Uuid
+  token_hash     String    @unique @db.VarChar(64)
+  expires_at     DateTime  @db.Timestamptz(6)
+  used_at        DateTime? @db.Timestamptz(6)
+  revoked_at     DateTime? @db.Timestamptz(6)
+  replaced_by_id String?   @unique @db.Uuid
+  created_at     DateTime  @default(now()) @db.Timestamptz(6)
+
+  session      Session       @relation(fields: [session_id], references: [id], onDelete: Cascade)
+  replacedBy   RefreshToken? @relation("RefreshTokenRotation", fields: [replaced_by_id], references: [id], onDelete: SetNull)
+  replacedFrom RefreshToken? @relation("RefreshTokenRotation")
+
+  @@index([session_id])
+  @@index([expires_at])
+  @@index([revoked_at])
+  @@map("refresh_tokens")
 }
 
 // STUDENTS
@@ -328,6 +380,7 @@ model Company {
   companyPhones   Company_Phone[]
   companyDocument Company_Document?
   companySectors  Company_Sectors[]
+  invitations     Company_Invitation[]
   vacancies       Vacancy[]
   reports         Report[]
 
@@ -346,8 +399,10 @@ model Company_Member {
   created_at      DateTime              @default(now()) @db.Timestamptz(6)
   updated_at      DateTime              @updatedAt @db.Timestamptz(6)
 
-  user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
-  company Company @relation(fields: [company_id], references: [id], onDelete: Cascade)
+  invitation_id String?             @unique @db.Uuid
+  invitation    Company_Invitation? @relation(fields: [invitation_id], references: [id], onDelete: SetNull)
+  user          User                @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  company       Company             @relation(fields: [company_id], references: [id], onDelete: Cascade)
 
   @@unique([company_id, user_id])
   @@map("company_members")
@@ -380,6 +435,34 @@ model Company_Document {
   file    File    @relation(fields: [file_id], references: [id], onDelete: Restrict)
 
   @@map("company_documents")
+}
+
+model Company_Invitation {
+  id              String                  @id @default(uuid()) @db.Uuid
+  company_id      String                  @db.Uuid
+  invited_by_id   String                  @db.Uuid
+  accepted_by_id  String?                 @db.Uuid
+  invited_email   String                  @db.VarChar(255)
+  token_hash      String                  @unique @db.VarChar(64)
+  membership_role CompanyMembershipRole
+  status          CompanyInvitationStatus @default(PENDING)
+  expires_at      DateTime                @db.Timestamptz(6)
+  accepted_at     DateTime?               @db.Timestamptz(6)
+  declined_at     DateTime?               @db.Timestamptz(6)
+  revoked_at      DateTime?               @db.Timestamptz(6)
+  created_at      DateTime                @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime                @updatedAt @db.Timestamptz(6)
+
+  company       Company         @relation(fields: [company_id], references: [id], onDelete: Cascade)
+  invitedBy     User            @relation("CompanyInvitationSender", fields: [invited_by_id], references: [id], onDelete: Restrict)
+  acceptedBy    User?           @relation("CompanyInvitationAccepter", fields: [accepted_by_id], references: [id], onDelete: SetNull)
+  companyMember Company_Member?
+
+  @@index([company_id, status])
+  @@index([invited_email])
+  @@index([expires_at])
+  @@index([invited_by_id])
+  @@map("company_invitations")
 }
 
 model Sector {
