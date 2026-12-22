@@ -9,6 +9,7 @@ import { SessionsModule } from '../sessions/sessions.module.js';
 import { JwtStrategy } from './strategies/jwt.strategy.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { CsrfGuard } from './guards/csrf.guard.js';
 
 @Module({
   imports: [
@@ -25,7 +26,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, JwtAuthGuard, PrismaService],
+  providers: [AuthService, JwtStrategy, JwtAuthGuard, PrismaService, CsrfGuard],
   exports: [JwtAuthGuard],
 })
 export class AuthModule {}
