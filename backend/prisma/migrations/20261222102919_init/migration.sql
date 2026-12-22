@@ -42,7 +42,7 @@ CREATE TABLE "users" (
     "id" UUID NOT NULL,
     "name" VARCHAR(150) NOT NULL,
     "email" TEXT NOT NULL,
-    "password_hash" TEXT NOT NULL,
+    "password_hash" TEXT,
     "email_verified_at" TIMESTAMPTZ(6),
     "status" "UserStatus" NOT NULL,
     "avatar_file_id" UUID,
@@ -623,10 +623,9 @@ ALTER TABLE "reports" ADD CONSTRAINT "reports_reported_user_id_fkey" FOREIGN KEY
 ALTER TABLE "reports" ADD CONSTRAINT "reports_reviewed_by_fkey" FOREIGN KEY ("reviewed_by") REFERENCES "users"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 
+-- CHECKS
 
-# CHECKS
-
-------------------------- VACANCIES  -------------------------
+-- VACANCIES  
 
 ALTER TABLE "Vacancy"
 ADD CONSTRAINT vacancy_positions_positive_check CHECK ("number_of_positions" > 0);
@@ -650,7 +649,7 @@ ADD CONSTRAINT vacancy_salary_range_check CHECK (
     OR "salary_min" <= "salary_max"
 );
 
-------------------------- REPORTS  -------------------------
+-- REPORTS
 
 ALTER TABLE "reports"
 ADD CONSTRAINT reports_exactly_one_target_check CHECK (
@@ -661,7 +660,7 @@ ADD CONSTRAINT reports_exactly_one_target_check CHECK (
     ) = 1
 );
 
-------------------------- COMPANY_MEMBER  -------------------------
+-- COMPANY_MEMBER
 ALTER TABLE "Company_Member"
 ADD CONSTRAINT company_member_dates_check CHECK (
     "accepted_at" IS NULL
@@ -669,14 +668,14 @@ ADD CONSTRAINT company_member_dates_check CHECK (
     OR "accepted_at" >= "invited_at"
 );
 
-------------------------- APPLICATION  -------------------------
+-- APPLICATION  
 ALTER TABLE "Application"
 ADD CONSTRAINT application_withdrawal_date_check CHECK (
     "withdrawn_at" IS NULL
     OR "withdrawn_at" >= "submitted_at"
 );
 
-------------------------- APPLICATION_STATUS_HISTORY  -------------------------
+-- APPLICATION_STATUS_HISTORY
 ALTER TABLE "application_status_history"
 ADD CONSTRAINT application_status_change_check CHECK (
     "previous_status" IS NULL
