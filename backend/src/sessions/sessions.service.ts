@@ -21,6 +21,15 @@ export class SessionsService {
     return createHash('sha256').update(token).digest('hex');
   }
 
+  private isTransactionConflict(error: unknown): boolean {
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      'code' in error &&
+      error.code === 'P2034'
+    );
+  }
+
   async create(input: CreateSessionInput) {
     const token = this.generateToken();
     const tokenHash = this.hashToken(token);
@@ -59,91 +68,113 @@ export class SessionsService {
     const tokenHash = this.hashToken(token);
     const now = new Date();
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const current = await tx.refreshToken.findUnique({
-        where: { token_hash: tokenHash },
-        include: { session: true },
-      });
+    // Retry para conflitos de transacções Serializable.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const result = await this.prisma.$transaction(
+          async (tx) => {
+            const current = await tx.refreshToken.findUnique({
+              where: { token_hash: tokenHash },
+              include: { session: true },
+            });
 
-      if (!current) {
-        return { status: 'INVALID' as const };
-      }
+            if (!current) {
+              return { status: 'INVALID' as const };
+            }
 
-      if (current.used_at) {
-        await tx.session.update({
-          where: { id: current.session_id },
-          data: { revoked_at: now },
-        });
+            // Token já utilizado: possível reutilização.
+            if (current.used_at) {
+              await tx.session.updateMany({
+                where: {
+                  id: current.session_id,
+                  revoked_at: null,
+                },
+                data: { revoked_at: now },
+              });
 
-        await tx.refreshToken.updateMany({
-          where: {
-            session_id: current.session_id,
-            revoked_at: null,
+              await tx.refreshToken.updateMany({
+                where: {
+                  session_id: current.session_id,
+                  revoked_at: null,
+                },
+                data: { revoked_at: now },
+              });
+
+              return { status: 'REUSED' as const };
+            }
+
+            if (
+              current.revoked_at ||
+              current.session.revoked_at ||
+              current.expires_at <= now ||
+              current.session.expires_at <= now
+            ) {
+              return { status: 'INVALID' as const };
+            }
+
+            const nextToken = this.generateToken();
+            const nextHash = this.hashToken(nextToken);
+
+            const next = await tx.refreshToken.create({
+              data: {
+                session_id: current.session_id,
+                token_hash: nextHash,
+                expires_at: current.session.expires_at,
+              },
+            });
+
+            const updated = await tx.refreshToken.updateMany({
+              where: {
+                id: current.id,
+                used_at: null,
+                revoked_at: null,
+              },
+              data: {
+                used_at: now,
+                replaced_by_id: next.id,
+              },
+            });
+
+            if (updated.count !== 1) {
+              throw new UnauthorizedException('Refresh token inválido');
+            }
+
+            await tx.session.update({
+              where: { id: current.session_id },
+              data: { last_used_at: now },
+            });
+
+            return {
+              status: 'SUCCESS' as const,
+              refreshToken: nextToken,
+              userId: current.session.user_id,
+              sessionId: current.session_id,
+            };
           },
-          data: { revoked_at: now },
-        });
+          {
+            isolationLevel: 'Serializable',
+          },
+        );
 
-        return { status: 'REUSED' as const };
+        if (result.status !== 'SUCCESS') {
+          throw new UnauthorizedException(
+            result.status === 'REUSED'
+              ? 'Sessão revogada por reutilização de token'
+              : 'Refresh token inválido ou expirado',
+          );
+        }
+
+        return result;
+      } catch (error) {
+        if (this.isTransactionConflict(error) && attempt < 2) {
+          continue;
+        }
+
+        throw error;
       }
-
-      if (
-        current.revoked_at ||
-        current.session.revoked_at ||
-        current.expires_at <= now ||
-        current.session.expires_at <= now
-      ) {
-        return { status: 'INVALID' as const };
-      }
-
-      const nextToken = this.generateToken();
-      const nextHash = this.hashToken(nextToken);
-
-      const next = await tx.refreshToken.create({
-        data: {
-          session_id: current.session_id,
-          token_hash: nextHash,
-          expires_at: current.session.expires_at,
-        },
-      });
-
-      const updated = await tx.refreshToken.updateMany({
-        where: {
-          id: current.id,
-          used_at: null,
-          revoked_at: null,
-        },
-        data: {
-          used_at: now,
-          replaced_by_id: next.id,
-        },
-      });
-
-      if (updated.count !== 1) {
-        throw new UnauthorizedException('Refresh token inválido');
-      }
-
-      await tx.session.update({
-        where: { id: current.session_id },
-        data: { last_used_at: now },
-      });
-
-      return {
-        status: 'SUCCESS' as const,
-        refreshToken: nextToken,
-        userId: current.session.user_id,
-        sessionId: current.session_id,
-      };
-    });
-
-    if (result.status !== 'SUCCESS') {
-      throw new UnauthorizedException(
-        result.status === 'REUSED'
-          ? 'Sessão revogada por reutilização de token'
-          : 'Refresh token inválido ou expirado',
-      );
     }
 
-    return result;
+    throw new UnauthorizedException('Não foi possível renovar a sessão');
   }
 
   async revoke(sessionId: string) {
