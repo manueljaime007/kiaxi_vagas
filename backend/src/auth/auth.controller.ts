@@ -2,10 +2,13 @@ import {
   Body,
   Controller,
   Get,
-  HttpCode,
   Post,
+  Delete,
+  Param,
+  HttpCode,
   Req,
   Res,
+  NotFoundException,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
@@ -153,5 +156,46 @@ export class AuthController {
     return {
       user: UserResource.from(request.user),
     };
+  }
+
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  async sessions(
+    @Req()
+    request: FastifyRequest & {
+      user: {
+        id: string;
+        sessionId: string;
+      };
+    },
+  ) {
+    const sessions = await this.auth.getActiveSessions(
+      request.user.id,
+      request.user.sessionId,
+    );
+
+    return { sessions };
+  }
+
+  @Delete('sessions/:id')
+  @UseGuards(JwtAuthGuard)
+  @HttpCode(200)
+  async revokeSession(
+    @Param('id') sessionId: string,
+    @Req()
+    request: FastifyRequest & {
+      user: {
+        id: string;
+        sessionId: string;
+      };
+    },
+  ) {
+    const revoked = await this.auth.revokeSession(request.user.id, sessionId);
+
+    if (!revoked) {
+      throw new NotFoundException('Sessão não encontrada');
+    }
+
+    return { message: 'Sessão revogada com sucesso' };
   }
 }

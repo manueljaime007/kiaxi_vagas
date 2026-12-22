@@ -9,8 +9,6 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { LoginDto } from './dto/login.dto.js';
 
-
-
 @Injectable()
 export class AuthService {
   constructor(
@@ -110,5 +108,13 @@ export class AuthService {
     if (refreshToken) {
       await this.sessions.revokeByRefreshToken(refreshToken);
     }
+  }
+
+  async getActiveSessions(userId: string, currentSessionId: string) {
+    return this.sessions.findActiveByUser(userId, currentSessionId);
+  }
+
+  async revokeSession(userId: string, sessionId: string) {
+    return this.sessions.revokeForUser(userId, sessionId);
   }
 }

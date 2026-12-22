@@ -66,11 +66,11 @@ export class SessionsService {
 
   async rotate(token: string) {
     const tokenHash = this.hashToken(token);
-    const now = new Date();
 
-    // Retry para conflitos de transacções Serializable.
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
+        const now = new Date();
+
         const result = await this.prisma.$transaction(
           async (tx) => {
             const current = await tx.refreshToken.findUnique({
@@ -82,13 +82,9 @@ export class SessionsService {
               return { status: 'INVALID' as const };
             }
 
-            // Token já utilizado: possível reutilização.
             if (current.used_at) {
-              await tx.session.updateMany({
-                where: {
-                  id: current.session_id,
-                  revoked_at: null,
-                },
+              await tx.session.update({
+                where: { id: current.session_id },
                 data: { revoked_at: now },
               });
 
@@ -136,7 +132,7 @@ export class SessionsService {
             });
 
             if (updated.count !== 1) {
-              throw new UnauthorizedException('Refresh token inválido');
+              throw new UnauthorizedException('Refresh token inválido.');
             }
 
             await tx.session.update({
@@ -156,25 +152,37 @@ export class SessionsService {
           },
         );
 
-        if (result.status !== 'SUCCESS') {
-          throw new UnauthorizedException(
-            result.status === 'REUSED'
-              ? 'Sessão revogada por reutilização de token'
-              : 'Refresh token inválido ou expirado',
-          );
+        if (result.status === 'SUCCESS') {
+          return result;
         }
 
-        return result;
+        throw new UnauthorizedException(
+          result.status === 'REUSED'
+            ? 'Sessão revogada por reutilização de token.'
+            : 'Refresh token inválido ou expirado.',
+        );
       } catch (error) {
-        if (this.isTransactionConflict(error) && attempt < 2) {
+        const isConflict =
+          typeof error === 'object' &&
+          error !== null &&
+          'code' in error &&
+          error.code === 'P2034';
+
+        if (isConflict && attempt < 2) {
           continue;
+        }
+
+        if (isConflict) {
+          throw new UnauthorizedException(
+            'Não foi possível renovar a sessão. Tenta novamente.',
+          );
         }
 
         throw error;
       }
     }
 
-    throw new UnauthorizedException('Não foi possível renovar a sessão');
+    throw new UnauthorizedException('Não foi possível renovar a sessão.');
   }
 
   async revoke(sessionId: string) {
@@ -230,5 +238,66 @@ export class SessionsService {
     if (stored) {
       await this.revoke(stored.session_id);
     }
+  }
+
+  async findActiveByUser(userId: string, currentSessionId: string) {
+    const sessions = await this.prisma.session.findMany({
+      where: {
+        user_id: userId,
+        revoked_at: null,
+        expires_at: {
+          gt: new Date(),
+        },
+      },
+      select: {
+        id: true,
+        user_agent: true,
+        ip_address: true,
+        created_at: true,
+        last_used_at: true,
+        expires_at: true,
+      },
+      orderBy: {
+        last_used_at: 'desc',
+      },
+    });
+
+    return sessions.map((session) => ({
+      ...session,
+      isCurrent: session.id === currentSessionId,
+    }));
+  }
+
+  async revokeForUser(userId: string, sessionId: string) {
+    const now = new Date();
+
+    return this.prisma.$transaction(async (tx) => {
+      const result = await tx.session.updateMany({
+        where: {
+          id: sessionId,
+          user_id: userId,
+          revoked_at: null,
+        },
+        data: {
+          revoked_at: now,
+        },
+      });
+
+      if (result.count === 0) {
+        return false;
+      }
+
+      await tx.refreshToken.updateMany({
+        where: {
+          session_id: sessionId,
+          revoked_at: null,
+        },
+        data: {
+          revoked_at: now,
+        },
+      });
+
+      return true;
+    });
   }
 }
